@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lab Finder</title>
+<style>
+:root{--bg:#eef2fb;--card:#fff;--ink:#14213d;--mute:#5b6784;--blue:#2447d6;--line:#cfd7ea;--sun:#ffc933;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1526;--card:#19213a;--ink:#eef1fb;--mute:#a3aecb;--blue:#5876f0;--line:#323d5e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:20px 16px 40px}
+h1{font-size:2rem;margin:0 0 4px}p{margin:0 0 12px;color:var(--mute)}
+section{background:var(--card);border-radius:16px;padding:16px;margin-top:16px}
+button,.btn{display:block;width:100%;border:0;border-radius:12px;padding:14px;font:600 1rem system-ui,sans-serif;background:var(--blue);color:#fff;text-align:center;cursor:pointer;margin-top:8px}
+.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+input{width:100%;min-width:0;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit;background:var(--card);color:var(--ink)}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+.btn:focus-within{outline:3px solid var(--sun)}
+#roll{font-size:1.8rem;text-align:center;letter-spacing:2px}
+.row{display:grid;grid-template-columns:1fr 1fr .7fr 34px;gap:6px;margin-top:6px}
+.row input{padding:8px 4px;text-align:center;font-size:.9rem}
+.row button{margin:0;padding:0;background:transparent;color:var(--mute)}
+.bad input{border-color:var(--sun);border-width:2px}
+#status{margin-top:10px}
+dialog{border:0;border-radius:20px;padding:24px;width:min(90vw,360px);text-align:center;background:var(--card);color:var(--ink)}
+dialog::backdrop{background:rgba(5,10,30,.7)}
+.lab{font-size:3.6rem;font-weight:800;background:var(--sun);color:#14213d;border-radius:14px;margin:12px 0;line-height:1.3;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+<h1> This software created by Rajul Soni </h1>
+<h1>अपनी लैब ढूँढें</h1>
+<p>Notice board की list की फोटो डालें, फिर roll number search करें।</p>
+
+<section>
+<label class="btn">📷 List की फोटो खींचें<input type="file" id="cam" accept="image/*" capture="environment"></label>
+<label class="btn alt">Gallery से 3-4 फोटो चुनें<input type="file" id="pick" accept="image/*" multiple></label>
+<p id="status" role="status"></p>
+</section>
+
+<section>
+<form id="search">
+<input id="roll" inputmode="numeric" placeholder="Roll number" aria-label="Roll number" autocomplete="off">
+<button>Search lab</button>
+</form>
+</section>
+
+<section>
+<details id="box">
+<summary>पढ़ी गई list जाँचें (<span id="count">0</span>)</summary>
+<p>From, To, Lab. फोटो से मिलाएँ और गलत हो तो ठीक करें। पीले box अधूरे हैं।</p>
+<div id="rows"></div>
+<button class="alt" id="add" type="button">Range खुद जोड़ें</button>
+<button class="alt" id="clear" type="button">सारी list हटाएँ</button>
+</details>
+</section>
+</main>
+
+<dialog id="pop">
+<div id="result"></div>
+<form method="dialog"><button>ठीक है</button></form>
+</dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let data=[],queue=Promise.resolve(),pending=0,workerP;
+try{data=JSON.parse(localStorage.getItem('labs'))||[]}catch(e){}
+const save=()=>{try{localStorage.setItem('labs',JSON.stringify(data))}catch(e){}$('count').textContent=data.length};
+
+function getWorker(){
+  if(!workerP)workerP=(async()=>{
+    const w=await Tesseract.createWorker('eng');
+    await w.setParameters({tessedit_pageseg_mode:'6'});
+    return w;
+  })().catch(e=>{workerP=null;throw e});
+  return workerP;
+}
+
+// छोटी और grayscale image से OCR तेज़ होता है
+function prepare(file){
+  return new Promise((ok,no)=>{
+    const img=new Image(),url=URL.createObjectURL(file);
+    img.onload=()=>{
+      const s=Math.min(1,2000/Math.max(img.width,img.height));
+      const c=document.createElement('canvas');
+      c.width=img.width*s;c.height=img.height*s;
+      const x=c.getContext('2d');
+      x.drawImage(img,0,0,c.width,c.height);
+      const d=x.getImageData(0,0,c.width,c.height),p=d.data;
+      for(let i=0;i<p.length;i+=4)p[i]=p[i+1]=p[i+2]=.3*p[i]+.59*p[i+1]+.11*p[i+2];
+      x.putImageData(d,0,0);URL.revokeObjectURL(url);ok(c);
+    };
+    img.onerror=no;img.src=url;
+  });
+}
+
+function parse(text){
+  const out=[];let current='';
+  for(let line of text.split('\n')){
+    let lab='';
+    const m=line.match(/\blab(?:oratory)?\s*(?:no\b|number\b)?\s*[-:#.=]*\s*([A-Z]?-?\d{1,3}[A-Z]?\b|[A-H]\b)/i);
+    if(m){lab=m[1].toUpperCase();line=line.replace(m[0],' ')}
+    line=line.replace(/\S*\d{3}\S*/g,t=>t.replace(/[Oo]/g,'0').replace(/[Il|]/g,'1'));
+    const n=line.match(/\d{4,}/g)||[];
+    if(n.length>=2){
+      let [a,b]=n;
+      if(BigInt(a)>BigInt(b))[a,b]=[b,a];
+      out.push({from:a,to:b,lab:lab||current});
+    }else if(lab)current=lab;
+  }
+  return out;
+}
+
+function render(){
+  $('rows').textContent='';
+  data.forEach((r,i)=>{
+    const div=document.createElement('div');
+    div.className='row'+(r.from&&r.to&&r.lab?'':' bad');
+    for(const k of ['from','to','lab']){
+      const el=document.createElement('input');
+      el.value=r[k];el.placeholder=k;el.setAttribute('aria-label',k);
+      el.oninput=()=>{r[k]=el.value.trim();div.classList.toggle('bad',!(r.from&&r.to&&r.lab));save()};
+      div.append(el);
+    }
+    const del=document.createElement('button');
+    del.type='button';del.textContent='✕';del.setAttribute('aria-label','हटाएँ');
+    del.onclick=()=>{data.splice(i,1);save();render()};
+    div.append(del);$('rows').append(div);
+  });
+  save();
+}
+
+function addFiles(e){
+  const files=[...e.target.files];e.target.value='';
+  for(const f of files){
+    pending++;
+    $('status').textContent=`List पढ़ रहे हैं… ${pending} बाकी`;
+    queue=queue.then(async()=>{
+      let msg;
+      try{
+        const w=await getWorker();
+        const {data:res}=await w.recognize(await prepare(f));
+        const found=parse(res.text);
+        for(const r of found)if(!data.some(d=>d.from===r.from&&d.to===r.to&&d.lab===r.lab))data.push(r);
+        render();
+        msg=found.length?`✅ ${found.length} range मिलीं। कुल ${data.length}। नीचे एक बार जाँच लें।`:'इस फोटो में कोई range नहीं मिली। सीधी और साफ़ फोटो दोबारा लें।';
+        $('box').open=true;
+      }catch(err){msg='फोटो पढ़ी नहीं जा सकी। Internet check करके दोबारा डालें।'}
+      pending--;
+      $('status').textContent=pending?`${msg} (${pending} बाकी)`:msg;
+    });
+  }
+}
+$('cam').onchange=$('pick').onchange=addFiles;
+$('add').onclick=()=>{data.push({from:'',to:'',lab:''});render()};
+$('clear').onclick=()=>{data=[];render();$('status').textContent=''};
+
+function show(title,lab,note){
+  const r=$('result');r.textContent='';
+  const add=(tag,text,cls)=>{const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;r.append(el)};
+  add('h2',title);if(lab)add('div',lab,'lab');add('p',note);
+  $('pop').showModal();
+}
+
+$('search').onsubmit=e=>{
+  e.preventDefault();
+  const q=$('roll').value.replace(/\s/g,'');
+  if(!/^\d+$/.test(q))return show('Roll number डालें','','सिर्फ़ अंक लिखें।');
+  if(pending)return show('थोड़ा रुकें','','List अभी पढ़ी जा रही है।');
+  if(!data.length)return show('पहले list डालें','','List की फोटो upload करें।');
+  const n=BigInt(q);
+  const hits=data.filter(r=>/^\d+$/.test(r.from)&&/^\d+$/.test(r.to)&&n>=BigInt(r.from)&&n<=BigInt(r.to));
+  if(!hits.length)return show('लैब नहीं मिली','',`Roll ${q} किसी range में नहीं है। पढ़ी गई list को फोटो से मिलाएँ।`);
+  const labs=[...new Set(hits.map(h=>h.lab||'?'))];
+  show('आपकी लैब',labs.join(' / '),`Roll number ${q}`+(labs.length>1?'. एक से ज़्यादा लैब मिलीं, notice board से confirm करें।':labs[0]==='?'?'. लैब number पढ़ा नहीं गया, नीचे list में भरें।':'. जाने से पहले notice board से एक बार मिला लें।'));
+};
+
+render();
+getWorker().catch(()=>{}); // पहले से load, ताकि पहली फोटो जल्दी पढ़े
+</script>
+</body>
+</html>
